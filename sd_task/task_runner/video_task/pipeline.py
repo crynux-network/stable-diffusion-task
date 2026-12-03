@@ -30,6 +30,10 @@ from sd_task.task_runner.image_task.quantization.gguf import (
 from sd_task.task_runner.image_task.quantization.registry import (
     resolve_component_loader,
 )
+from sd_task.task_runner.image_task.quantization.single_file import (
+    SINGLE_FILE_COMPONENT_FORMAT,
+    load_single_file_component,
+)
 
 SUPPORTED_VIDEO_GGUF_COMPONENTS = frozenset(
     {"transformer", "transformer_2", "transformer_ref"}
@@ -291,6 +295,16 @@ def resolve_video_pipeline_spec(
     )
 
 
+def _raise_if_components_missing(pipeline: Any) -> None:
+    failed = [
+        name
+        for name in pipeline.null_component_names
+        if pipeline.get_component_spec(name).pretrained_model_name_or_path
+    ]
+    if failed:
+        raise RuntimeError(f"Failed to load components: {', '.join(failed)}")
+
+
 def _load_custom_components(
     args: VideoTaskArgs,
     *,
@@ -329,6 +343,17 @@ def _load_custom_components(
                 local_files_only=local_files_only,
                 component_path=component_path,
                 component_name=component_name,
+            )
+        elif format_name == SINGLE_FILE_COMPONENT_FORMAT:
+            loaded[component_name] = load_single_file_component(
+                pipeline_config=pipeline_config,
+                component_name=component_name,
+                base_model_name=args.base_model.name,
+                base_model_revision=args.base_model.revision,
+                component_path=component_path,
+                cache_dir=cache_dir,
+                torch_dtype=torch_dtype,
+                local_files_only=local_files_only,
             )
         elif format_name == DIFFUSERS_COMPONENT_FORMAT:
             loaded[component_name] = load_diffusers_component(
@@ -396,19 +421,18 @@ def load_video_pipeline(
         if quantization is not None and quantization["quant_method"] == "bitsandbytes":
             from transformers import BitsAndBytesConfig
 
-            pqc = quantization["pipeline_quantization_config"]
             bnb_cfg = BitsAndBytesConfig(**quantization["effective_config"]["quant_kwargs"])
             quant_map: dict[str, Any] = {
                 comp_name: bnb_cfg
                 for comp_name in quantization["components_to_quantize"]
             }
             load_comp_kwargs["quantization_config"] = quant_map
-            _ = pqc
 
         if spec.workflow is not None:
             pipeline.load_components(workflow=spec.workflow, **load_comp_kwargs)
         else:
             pipeline.load_components(**load_comp_kwargs)
+        _raise_if_components_missing(pipeline)
         return pipeline
 
     load_args: dict[str, Any] = {

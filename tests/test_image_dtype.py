@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import torch
+from diffusers import ZImageTransformer2DModel
 
 from sd_task.task_args.image_task import ImageTaskArgs, QuantizationConfig
 from sd_task.task_runner.image_task import dtype as dtype_module
@@ -117,7 +118,7 @@ def test_load_pipeline_and_gguf_share_resolved_dtype(monkeypatch):
             captured["pipeline_dtype"] = kwargs.get("dtype")
             return SimpleNamespace(name=name)
 
-    class FakeTransformer:
+    class FakeTransformer(ZImageTransformer2DModel):
         @classmethod
         def from_single_file(cls, path, **kwargs):
             captured["gguf_dtype"] = kwargs.get("dtype")
@@ -129,13 +130,13 @@ def test_load_pipeline_and_gguf_share_resolved_dtype(monkeypatch):
         lambda *args, **kwargs: {"transformer": ["diffusers", "FakeTransformer"]},
     )
     monkeypatch.setattr(
-        "sd_task.task_runner.image_task.quantization.gguf."
+        "sd_task.task_runner.image_task.quantization.single_file."
         "component_class_from_pipeline_config",
         lambda config, name: FakeTransformer,
     )
     monkeypatch.setattr(
         gguf_module,
-        "_resolve_component_config_dir",
+        "resolve_component_config_dir",
         lambda **kwargs: "/cache/transformer",
     )
     monkeypatch.setattr(

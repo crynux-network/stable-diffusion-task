@@ -71,6 +71,10 @@ def load_pipeline(
 ) -> DiffusionPipeline:
     from .quantization.gguf import load_gguf_transformer, pipeline_config_from_base
     from .quantization.registry import resolve_component_loader
+    from .quantization.single_file import (
+        SINGLE_FILE_COMPONENT_FORMAT,
+        load_single_file_component,
+    )
 
     component_paths = component_paths or {}
     load_args: dict[str, Any] = {
@@ -115,6 +119,17 @@ def load_pipeline(
                     torch_dtype=torch_dtype,
                     local_files_only=local_files_only,
                     component_path=component_path,
+                )
+            elif format_name == SINGLE_FILE_COMPONENT_FORMAT:
+                custom_pipeline_kwargs[component_name] = load_single_file_component(
+                    pipeline_config=pipeline_config,
+                    component_name=component_name,
+                    base_model_name=args.base_model.name,
+                    base_model_revision=args.base_model.revision,
+                    component_path=component_path,
+                    cache_dir=cache_dir,
+                    torch_dtype=torch_dtype,
+                    local_files_only=local_files_only,
                 )
             elif format_name == DIFFUSERS_COMPONENT_FORMAT:
                 custom_pipeline_kwargs[component_name] = load_diffusers_component(

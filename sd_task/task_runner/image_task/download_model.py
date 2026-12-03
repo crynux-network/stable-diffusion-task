@@ -18,8 +18,11 @@ from .quantization.diffusers_component import (
     DIFFUSERS_COMPONENT_FORMAT,
     resolve_diffusers_subfolder,
 )
-from .quantization.gguf import resolve_gguf_filename
-from .quantization.registry import resolve_component_loader
+from .quantization.registry import (
+    FILE_COMPONENT_FORMATS,
+    resolve_component_filename,
+    resolve_component_loader,
+)
 
 
 def download_component_file(
@@ -27,17 +30,23 @@ def download_component_file(
 ) -> str:
     format_name = resolve_component_loader(source)
     with requests_proxy_session(proxy):
-        if format_name == "gguf":
-            filename = resolve_gguf_filename(source)
-            return hf_hub_download(
-                repo_id=source.repo,
-                filename=filename,
-                revision=source.revision,
-                cache_dir=hf_model_cache_dir,
-            )
+        if format_name in FILE_COMPONENT_FORMATS:
+            return _download_file_component(source, hf_model_cache_dir)
         if format_name == DIFFUSERS_COMPONENT_FORMAT:
             return _download_diffusers_component(source, hf_model_cache_dir)
     raise TaskInvalid(f"Unsupported component format: {format_name}")
+
+
+def _download_file_component(
+    source: ComponentSource, hf_model_cache_dir: str, *, local_files_only: bool = False
+) -> str:
+    return hf_hub_download(
+        repo_id=source.repo,
+        filename=resolve_component_filename(source),
+        revision=source.revision,
+        cache_dir=hf_model_cache_dir,
+        local_files_only=local_files_only,
+    )
 
 
 def _download_diffusers_component(
@@ -102,14 +111,9 @@ def resolve_models_from_cache(
     for component_name, source in task_args.components.items():
         format_name = resolve_component_loader(source)
         try:
-            if format_name == "gguf":
-                filename = resolve_gguf_filename(source)
-                component_paths[component_name] = hf_hub_download(
-                    repo_id=source.repo,
-                    filename=filename,
-                    revision=source.revision,
-                    cache_dir=hf_model_cache_dir,
-                    local_files_only=True,
+            if format_name in FILE_COMPONENT_FORMATS:
+                component_paths[component_name] = _download_file_component(
+                    source, hf_model_cache_dir, local_files_only=True
                 )
             elif format_name == DIFFUSERS_COMPONENT_FORMAT:
                 component_paths[component_name] = _download_diffusers_component(

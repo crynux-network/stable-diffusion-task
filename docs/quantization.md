@@ -141,6 +141,65 @@ model-file commit, and format kwargs that participate in download identity
 MUST participate in model-file identity. For GGUF components that includes
 `filename`. For Diffusers components that includes `subfolder` when present.
 
+### Independent single-file components
+
+An independent single-file component uses:
+
+```json
+{
+  "base_model": {
+    "name": "org/pipeline",
+    "revision": null
+  },
+  "components": {
+    "transformer": {
+      "format": "single_file",
+      "repo": "org/checkpoint-repo",
+      "revision": null,
+      "format_kwargs": {
+        "filename": "model.safetensors"
+      }
+    }
+  }
+}
+```
+
+The current single-file adapter MUST accept any component name declared in the
+base pipeline `model_index.json` whose declared class is registered in the
+Diffusers single-file loadable class registry (`SINGLE_FILE_LOADABLE_CLASSES`),
+as resolved by the same lookup that `from_single_file` applies. A declared
+class that is not registered MUST fail as an invalid task with `TaskInvalid`,
+including a class that inherits `from_single_file` without a registry entry.
+`format_kwargs.filename` MUST be a non-empty string ending
+with `.safetensors`. The adapter MUST NOT choose a class from a model ID or
+filename.
+
+The loader MUST resolve the component class from `model_index.json`, resolve
+the Diffusers config from the base pipeline repository component subfolder
+through the configured Hugging Face cache directory, and invoke the class
+through `from_single_file` with that config directory, the configured cache
+directory, the local-only flag, and the resolved concrete task dtype. The loader
+MUST NOT call `DiffusionPipeline.from_single_file`.
+
+The loader MUST map exactly these Diffusers `from_single_file` errors to
+`TaskInvalid`:
+
+- `SingleFileComponentError`, raised when the checkpoint converted for the
+  declared class contains no weights for that class; and
+- `NotImplementedError` whose message contains
+  `Cannot copy out of meta tensor`, raised when the checkpoint does not provide
+  every weight the class requires.
+
+Every other `from_single_file` error MUST propagate unchanged and MUST be
+reported as `TaskExecutionError`. This includes a tensor shape that differs
+from the declared class (`ValueError`), a class-specific conversion rejection
+(`ValueError`), and any other `NotImplementedError`. The loader MUST NOT
+validate tensor names or shapes itself and MUST NOT use per-model key lists.
+Whether unexpected extra tensors fail or only produce a Diffusers warning is
+decided by the conversion function of the declared class.
+
+The filename MUST be part of model-file identity.
+
 ### Task-time quantization
 
 `quantization_config` MUST be absent, `null`, or an object with this stable
@@ -390,6 +449,9 @@ The current runtime adapters MUST reject:
 - a standalone Nunchaku transformer safetensors file;
 - a pipeline-level GGUF load that does not resolve the component class from
   `model_index.json`;
+- a single-file component whose declared class is not in the Diffusers
+  single-file loadable class registry, or whose checkpoint fails with one of
+  the `TaskInvalid` errors listed under "Independent single-file components";
 - fused LoRA on quantized weights; and
 - a backend for which no runtime adapter exists.
 

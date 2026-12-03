@@ -1,20 +1,19 @@
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import torch
 from diffusers import GGUFQuantizationConfig
-from huggingface_hub import hf_hub_download
 
 from sd_task.task_args.image_task import ComponentSource
 from sd_task.task_runner.image_task.errors import TaskInvalid
 
-from .component_class import (
-    component_class_from_pipeline_config,
-    pipeline_config_from_base,
-)
+from .component_class import pipeline_config_from_base
 from .errors import UnsupportedComponentFormat
+from .single_file import (
+    resolve_component_config_dir,
+    resolve_single_file_component_class,
+)
 
 SUPPORTED_GGUF_TENSOR_TYPES = frozenset(
     {
@@ -64,16 +63,10 @@ def load_gguf_transformer(
     if source.format != "gguf":
         raise UnsupportedComponentFormat(source.format)
 
-    transformer_cls = component_class_from_pipeline_config(
+    transformer_cls = resolve_single_file_component_class(
         pipeline_config, component_name
     )
-    if not hasattr(transformer_cls, "from_single_file"):
-        raise TaskInvalid(
-            f"Transformer class {transformer_cls.__name__} does not support "
-            "from_single_file"
-        )
-
-    config_dir = _resolve_component_config_dir(
+    config_dir = resolve_component_config_dir(
         base_model_name=base_model_name,
         base_model_revision=base_model_revision,
         component_name=component_name,
@@ -118,23 +111,3 @@ def _materialize_unquantized_gguf_parameters(
                 dequantized, requires_grad=False
             )
     return model
-
-
-def _resolve_component_config_dir(
-    *,
-    base_model_name: str,
-    base_model_revision: str | None,
-    component_name: str,
-    cache_dir: str,
-    local_files_only: bool,
-) -> str:
-    download_args: dict[str, Any] = {
-        "repo_id": base_model_name,
-        "filename": f"{component_name}/config.json",
-        "cache_dir": cache_dir,
-        "local_files_only": local_files_only,
-    }
-    if base_model_revision is not None:
-        download_args["revision"] = base_model_revision
-    config_file = hf_hub_download(**download_args)
-    return os.path.dirname(config_file)

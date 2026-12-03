@@ -23,6 +23,9 @@ from .errors import (
     UnsupportedImageQuantizationBackend,
 )
 from .gguf import resolve_gguf_filename
+from .single_file import SINGLE_FILE_COMPONENT_FORMAT, resolve_single_file_filename
+
+FILE_COMPONENT_FORMATS = frozenset({"gguf", SINGLE_FILE_COMPONENT_FORMAT})
 
 
 def resolve_image_quantization(
@@ -43,12 +46,20 @@ def resolve_image_quantization(
 
 
 def resolve_component_loader(source: ComponentSource) -> str:
-    if source.format == "gguf":
-        resolve_gguf_filename(source)
-        return "gguf"
+    if source.format in FILE_COMPONENT_FORMATS:
+        resolve_component_filename(source)
+        return source.format
     if source.format == DIFFUSERS_COMPONENT_FORMAT:
         resolve_diffusers_subfolder(source)
         return DIFFUSERS_COMPONENT_FORMAT
+    raise UnsupportedComponentFormat(source.format)
+
+
+def resolve_component_filename(source: ComponentSource) -> str:
+    if source.format == "gguf":
+        return resolve_gguf_filename(source)
+    if source.format == SINGLE_FILE_COMPONENT_FORMAT:
+        return resolve_single_file_filename(source)
     raise UnsupportedComponentFormat(source.format)
 
 

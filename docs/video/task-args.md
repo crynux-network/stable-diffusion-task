@@ -102,7 +102,7 @@ The authoritative Pydantic data models, schema-level invariants, reserved passth
    - Resolved before weight loading to one concrete floating compute dtype (`float16`, `bfloat16`, or `float32`) using the same rule as `image_task`: when `"auto"`, inspect the active denoiser (`transformer`, `transformer_2`, or `transformer_ref`) `config.json` `torch_dtype`, falling back to `float32` if absent/`null`/`"auto"`.
 4. **`components` & `quantization_config`**:
    - Identical container contract to `image_task` (`../quantization.md`), extended to recognize multi-denoiser video repositories:
-     - `components` supports `"diffusers"` (any component in `model_index.json` / `modular_model_index.json`, including alternate `text_encoder` replacements for `LTX-2.x` / `MiniMax-H3`, standalone `vae`, or quantized transformers) and `"gguf"` (supporting `transformer`, `transformer_2` in `Wan 2.2`, and `transformer_ref` in `MiniMax-H3`).
+     - `components` supports `"diffusers"` (any component in `model_index.json` / `modular_model_index.json`, including alternate `text_encoder` replacements for `LTX-2.x` / `MiniMax-H3`, standalone `vae`, or quantized transformers) and `"gguf"` (supporting `transformer`, `transformer_2` in `Wan 2.2`, and `transformer_ref` in `MiniMax-H3`), and `"single_file"` (any component whose declared class is registered in the Diffusers single-file loadable class registry, with `format_kwargs.filename` ending in `.safetensors`).
      - `quantization_config.components_to_quantize` supports `["transformer"]`, `["transformer", "transformer_2"]`, `["transformer", "text_encoder"]`, etc.
 
 ### 4.2 Prompt and Conditioning Inputs

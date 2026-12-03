@@ -9,6 +9,7 @@ from sd_task.download_model import (
 from sd_task.task_args.video_task import VideoTaskArgs
 from sd_task.task_runner.image_task.download_model import (
     _download_diffusers_component,
+    _download_file_component,
     _resolve_external_model,
     download_component_file,
 )
@@ -16,8 +17,8 @@ from sd_task.task_runner.image_task.errors import ModelNotDownloaded, TaskInvali
 from sd_task.task_runner.image_task.quantization.diffusers_component import (
     DIFFUSERS_COMPONENT_FORMAT,
 )
-from sd_task.task_runner.image_task.quantization.gguf import resolve_gguf_filename
 from sd_task.task_runner.image_task.quantization.registry import (
+    FILE_COMPONENT_FORMATS,
     resolve_component_loader,
 )
 
@@ -57,14 +58,9 @@ def resolve_models_from_cache(
     for component_name, source in task_args.components.items():
         format_name = resolve_component_loader(source)
         try:
-            if format_name == "gguf":
-                filename = resolve_gguf_filename(source)
-                component_paths[component_name] = hf_hub_download(
-                    repo_id=source.repo,
-                    filename=filename,
-                    revision=source.revision,
-                    cache_dir=hf_model_cache_dir,
-                    local_files_only=True,
+            if format_name in FILE_COMPONENT_FORMATS:
+                component_paths[component_name] = _download_file_component(
+                    source, hf_model_cache_dir, local_files_only=True
                 )
             elif format_name == DIFFUSERS_COMPONENT_FORMAT:
                 component_paths[component_name] = _download_diffusers_component(

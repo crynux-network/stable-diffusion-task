@@ -82,8 +82,8 @@ base pipeline `transformer/config.json` field `torch_dtype`. A missing, `null`,
 or `auto` config value MUST resolve to `float32`. Any other non-empty illegal
 config value MUST fail as an invalid task. Resolution MUST NOT branch on model
 ID or node GPU model. The same concrete dtype MUST be passed to the base
-pipeline load, GGUF `compute_dtype` / `from_single_file`, independent Diffusers
-components, and the default BitsAndBytes `bnb_4bit_compute_dtype` when the
+pipeline load, GGUF `compute_dtype` / `from_single_file`, independent single-file
+components, independent Diffusers components, and the default BitsAndBytes `bnb_4bit_compute_dtype` when the
 client omits that field. The model cache key MUST use the resolved concrete
 dtype, not the literal `auto`.
 
