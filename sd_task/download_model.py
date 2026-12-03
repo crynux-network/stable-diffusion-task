@@ -1,13 +1,14 @@
 import hashlib
 import os
+from collections.abc import Callable
 from contextlib import contextmanager
-from typing import Callable, Union
 
 import diffusers
 import requests
 import validators
 from diffusers import DiffusionPipeline, ModularPipeline
 from huggingface_hub import hf_hub_download, model_info, snapshot_download
+from huggingface_hub.errors import CacheNotFound
 from huggingface_hub.utils import EntryNotFoundError
 from tqdm import tqdm
 
@@ -17,7 +18,7 @@ from sd_task.log import log
 
 def check_and_download_model_by_name(
     model_name: str,
-    loader: Union[Callable, None],
+    loader: Callable | None,
     weights_names: list[str],
     guess_weights_name: bool,
     **kwargs,
@@ -95,22 +96,21 @@ def check_and_download_external_model(
             total_bytes = int(resp.headers.get("content-length", 0))
 
             written_bytes = 0
-            with open(temp_file, "wb") as f:
-                with tqdm.wrapattr(
-                    f,
-                    "write",
-                    miniters=1,
-                    desc=model_file,
-                    total=total_bytes,
-                ) as f_out:
-                    for chunk in resp.iter_content(chunk_size=1024):
-                        if chunk:
-                            f_out.write(chunk)
-                            written_bytes += len(chunk)
-                    f_out.flush()
+            with open(temp_file, "wb") as f, tqdm.wrapattr(
+                f,
+                "write",
+                miniters=1,
+                desc=model_file,
+                total=total_bytes,
+            ) as f_out:
+                for chunk in resp.iter_content(chunk_size=1024):
+                    if chunk:
+                        f_out.write(chunk)
+                        written_bytes += len(chunk)
+                f_out.flush()
 
             if total_bytes > 0 and written_bytes != total_bytes:
-                raise IOError(
+                raise OSError(
                     f"Incomplete download of {model_name}: "
                     f"got {written_bytes} bytes, expected {total_bytes} bytes"
                 )
@@ -201,7 +201,7 @@ def _modular_component_subfolders(model_name: str, config: dict) -> list[str]:
 
 def check_and_download_hf_model(
     model_name: str,
-    config_loader: Union[Callable, None],
+    config_loader: Callable | None,
     weights_names: list[str],
     guess_weight_name: bool,
     hf_model_cache_dir: str,
@@ -293,7 +293,7 @@ def get_requests_proxy_url(proxy: ProxyConfig | None) -> str | None:
             if proxy.password != "":
                 proxy_str += f":{proxy.password}"
 
-            proxy_str += f"@"
+            proxy_str += "@"
 
         proxy_str += f"{host}:{proxy.port}"
 
@@ -385,7 +385,7 @@ def _local_snapshot_files(
 
     try:
         cache_info = scan_cache_dir(hf_model_cache_dir)
-    except Exception:
+    except CacheNotFound:
         return []
 
     for repo in cache_info.repos:
