@@ -3,10 +3,11 @@ import os
 from contextlib import contextmanager
 from typing import Callable, Union
 
+import diffusers
 import requests
 import validators
-from diffusers import DiffusionPipeline
-from huggingface_hub import hf_hub_download, model_info
+from diffusers import DiffusionPipeline, ModularPipeline
+from huggingface_hub import hf_hub_download, model_info, snapshot_download
 from huggingface_hub.utils import EntryNotFoundError
 from tqdm import tqdm
 
@@ -122,6 +123,10 @@ def check_and_download_external_model(
             os.remove(temp_file)
 
 
+MODULAR_INDEX_FILENAMES = ["model_index.json", "modular_model_index.json"]
+HF_IGNORE_PATTERNS = ["*.msgpack", "*.h5", "*.ot"]
+
+
 def check_and_download_hf_pipeline(
     model_name: str, revision: str | None = None, **kwargs
 ) -> str:
@@ -130,30 +135,68 @@ def check_and_download_hf_pipeline(
     hf_model_cache_dir = kwargs.pop("hf_model_cache_dir")
     proxy = kwargs.pop("proxy")
 
-    def _download(call_args):
-        with requests_proxy_session(proxy):
-            try:
-                DiffusionPipeline.download(model_name, **call_args)
-            except EntryNotFoundError:
-                from huggingface_hub import snapshot_download
-
-                hf_hub_download(
-                    model_name,
-                    filename="modular_model_index.json",
-                    **call_args,
-                )
-                snapshot_download(
-                    repo_id=model_name,
-                    ignore_patterns=["*.msgpack", "*.h5", "*.ot"],
-                    **call_args,
-                )
-
     call_args = {"cache_dir": hf_model_cache_dir}
     if revision is not None:
         call_args["revision"] = revision
-    _download(call_args)
+
+    with requests_proxy_session(proxy):
+        modular_config = _load_modular_pipeline_config(model_name, call_args)
+        if modular_config is None:
+            DiffusionPipeline.download(model_name, **call_args)
+        else:
+            _download_modular_pipeline(model_name, modular_config, call_args)
 
     return model_name
+
+
+def _load_modular_pipeline_config(model_name: str, load_args: dict) -> dict | None:
+    """Return the component index if the repository is a ModularPipeline repository, otherwise None."""
+    modular_config, classic_config = ModularPipeline._load_pipeline_config(
+        model_name, **load_args
+    )
+    if modular_config is not None:
+        return modular_config
+    if _is_modular_pipeline_class(classic_config["_class_name"]):
+        return classic_config
+    return None
+
+
+def _is_modular_pipeline_class(class_name: str) -> bool:
+    pipeline_class = getattr(diffusers, class_name, None)
+    return isinstance(pipeline_class, type) and issubclass(
+        pipeline_class, ModularPipeline
+    )
+
+
+def _download_modular_pipeline(
+    model_name: str, modular_config: dict, load_args: dict
+) -> None:
+    log("Download the modular pipeline components: " + model_name)
+
+    allow_patterns = list(MODULAR_INDEX_FILENAMES)
+    for subfolder in _modular_component_subfolders(model_name, modular_config):
+        allow_patterns.append(f"{subfolder}/*")
+
+    snapshot_download(
+        repo_id=model_name,
+        allow_patterns=allow_patterns,
+        ignore_patterns=HF_IGNORE_PATTERNS,
+        **load_args,
+    )
+
+
+def _modular_component_subfolders(model_name: str, config: dict) -> list[str]:
+    subfolders = []
+    for name, value in config.items():
+        if not isinstance(value, (list, tuple)):
+            continue
+        if len(value) == 3:
+            spec = value[2]
+            if spec["pretrained_model_name_or_path"] == model_name:
+                subfolders.append(spec["subfolder"])
+        elif len(value) == 2:
+            subfolders.append(name)
+    return subfolders
 
 
 def check_and_download_hf_model(

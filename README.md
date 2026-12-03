@@ -63,7 +63,10 @@ Text-to-image, LoRA, and image-editing examples are available under
 ## Configuration
 
 `preloaded_models.base` lists pipeline repositories that `sd_task/prefetch.py`
-downloads into the configured Hugging Face cache. Runtime `dtype` controls the
+downloads into the configured Hugging Face cache. For a ModularPipeline repository,
+the download fetches the pipeline index files and only the component subfolders
+declared by that index that point to the same repository, so unrelated
+subfolders such as native checkpoint copies are not downloaded. Runtime `dtype` controls the
 loaded PyTorch precision. `auto` is resolved to a concrete dtype from the base
 pipeline transformer config before weights load. It does not select repository
 weight variants or quantized artifacts.
