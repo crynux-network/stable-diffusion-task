@@ -192,7 +192,7 @@ def _modular_component_subfolders(model_name: str, config: dict) -> list[str]:
             continue
         if len(value) == 3:
             spec = value[2]
-            if spec["pretrained_model_name_or_path"] == model_name:
+            if spec["pretrained_model_name_or_path"].lower() == model_name.lower():
                 subfolders.append(spec["subfolder"])
         elif len(value) == 2:
             subfolders.append(name)

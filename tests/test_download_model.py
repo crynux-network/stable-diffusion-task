@@ -69,6 +69,14 @@ def test_modular_component_subfolders_use_key_name_for_classic_index_entries():
     assert _modular_component_subfolders(REPO, config) == ["transformer", "vae"]
 
 
+def test_modular_component_subfolders_match_repo_name_case_insensitively():
+    subfolders = _modular_component_subfolders(REPO.lower(), _modular_config())
+
+    assert subfolders == _modular_component_subfolders(REPO, _modular_config())
+    assert "text_encoder" in subfolders
+    assert "external_subfolder" not in subfolders
+
+
 @pytest.mark.parametrize(
     "class_name, expected",
     [
