@@ -32,6 +32,7 @@ from sd_task.task_runner.video_task.pipeline import (
     ResolvedVideoPipelineSpec,
     _resolve_modular_workflow,
     load_video_loras,
+    load_video_pipeline,
 )
 from sd_task.utils import encode_image_dataurl
 
@@ -441,3 +442,172 @@ def test_run_video_task_end_to_end_with_stub_pipeline(tmp_path, monkeypatch):
     )
     with pytest.raises(TaskInvalid, match="nonexistent_param"):
         build_video_call_args(dummy_instance, bad_passthrough)
+
+
+def test_load_video_pipeline_modular_workflow_loads_pruned_components(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from diffusers import MiniMaxH3ModularPipeline
+    from diffusers.modular_pipelines.modular_pipeline_utils import ComponentSpec
+
+    repo_dir = tmp_path / "minimax-h3"
+    repo_dir.mkdir()
+    repo_path = str(repo_dir)
+    index = {
+        "_class_name": "MiniMaxH3ModularPipeline",
+        "_diffusers_version": "0.41.0",
+        "_blocks_class_name": "MiniMaxH3Blocks",
+        "text_encoder": [
+            "transformers",
+            "Qwen3VLForConditionalGeneration",
+            {
+                "type_hint": ["transformers", "Qwen3VLForConditionalGeneration"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "text_encoder",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "tokenizer": [
+            "transformers",
+            "Qwen2TokenizerFast",
+            {
+                "type_hint": ["transformers", "Qwen2TokenizerFast"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "tokenizer",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "processor": [
+            "transformers",
+            "Qwen3VLProcessor",
+            {
+                "type_hint": ["transformers", "Qwen3VLProcessor"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "processor",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "vae": [
+            "diffusers",
+            "AutoencoderKLMiniMaxH3",
+            {
+                "type_hint": ["diffusers", "AutoencoderKLMiniMaxH3"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "vae",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "audio_vae": [
+            "diffusers",
+            "AutoencoderKLMiniMaxH3Audio",
+            {
+                "type_hint": ["diffusers", "AutoencoderKLMiniMaxH3Audio"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "audio_vae",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "transformer": [
+            "diffusers",
+            "MiniMaxH3Transformer3DModel",
+            {
+                "type_hint": ["diffusers", "MiniMaxH3Transformer3DModel"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "transformer",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "transformer_ref": [
+            "diffusers",
+            "MiniMaxH3Transformer3DModel",
+            {
+                "type_hint": ["diffusers", "MiniMaxH3Transformer3DModel"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "transformer_ref",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "scheduler": [
+            "diffusers",
+            "MiniMaxH3Scheduler",
+            {
+                "type_hint": ["diffusers", "MiniMaxH3Scheduler"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "scheduler",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+        "audio_scheduler": [
+            "diffusers",
+            "MiniMaxH3Scheduler",
+            {
+                "type_hint": ["diffusers", "MiniMaxH3Scheduler"],
+                "pretrained_model_name_or_path": repo_path,
+                "subfolder": "audio_scheduler",
+                "variant": None,
+                "revision": None,
+            },
+        ],
+    }
+    (repo_dir / "modular_model_index.json").write_text(
+        json.dumps(index), encoding="utf-8"
+    )
+
+    loaded_names: list[str] = []
+
+    class _FakeComponent:
+        def __init__(self, component_name: str):
+            self.component_name = component_name
+
+    def fake_load(self, **kwargs):
+        loaded_names.append(self.name)
+        return _FakeComponent(self.name)
+
+    monkeypatch.setattr(ComponentSpec, "load", fake_load)
+
+    args = VideoTaskArgs.model_validate(
+        {
+            "version": "3.8.1",
+            "base_model": {"name": repo_path},
+            "dtype": "bfloat16",
+            "prompt": "A calm ocean wave",
+            "image": _png_data_url(),
+            "task_config": {
+                "width": 64,
+                "height": 64,
+                "num_frames": 22,
+                "fps": 24,
+                "steps": 4,
+                "seed": 1,
+            },
+        }
+    )
+    spec = ResolvedVideoPipelineSpec(
+        kind="modular",
+        pipeline_class=MiniMaxH3ModularPipeline,
+        workflow="fl2va",
+    )
+
+    pipeline = load_video_pipeline(
+        spec,
+        args,
+        cache_dir=str(tmp_path / "cache"),
+        torch_dtype=torch.bfloat16,
+        local_files_only=True,
+    )
+
+    assert isinstance(pipeline, MiniMaxH3ModularPipeline)
+    assert "transformer" in loaded_names
+    assert "text_encoder" in loaded_names
+    assert "transformer_ref" not in loaded_names
+

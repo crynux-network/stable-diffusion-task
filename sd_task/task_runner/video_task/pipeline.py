@@ -428,10 +428,7 @@ def load_video_pipeline(
             }
             load_comp_kwargs["quantization_config"] = quant_map
 
-        if spec.workflow is not None:
-            pipeline.load_components(workflow=spec.workflow, **load_comp_kwargs)
-        else:
-            pipeline.load_components(**load_comp_kwargs)
+        pipeline.load_components(**load_comp_kwargs)
         _raise_if_components_missing(pipeline)
         return pipeline
 
