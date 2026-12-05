@@ -4,7 +4,7 @@
 
 This document specifies `VideoTaskArgs` and the runtime execution contract inside `stable-diffusion-task` from validated task arguments to canonical encoded `.mp4` video artifacts.
 
-`VideoTaskArgs` reuses the shared model-loading, `dtype` resolution, component-override (`components`), and task-time quantization (`quantization_config`) foundations of `ImageTaskArgs` specified in [`../model-compatibility.md`](../model-compatibility.md) and [`../quantization.md`](../quantization.md), while extending conditioning inputs, temporal generation controls, multi-LoRA routing, and modular pipeline execution to cover modern open-weight video and joint audio-video models in `diffusers`.
+`VideoTaskArgs` reuses the shared model-loading, `dtype` resolution, component-override (`components`), and task-time quantization (`quantization_config`) foundations of `ImageTaskArgs` specified in [`../model-compatibility.md`](../model-compatibility.md) and [`../quantization.md`](../quantization.md), while extending conditioning inputs, temporal generation controls, and multi-LoRA routing to cover modern open-weight video and joint audio-video models in `diffusers`. Modular repository download, workflow selection, and component loading are specified in [`../modular-pipeline.md`](../modular-pipeline.md).
 
 Public HTTP API schemas (such as OpenAI-compatible video endpoints, async job polling, or Bridge/AS adaptation) and Relay VSS score verification remain outside `stable-diffusion-task`.
 
@@ -82,11 +82,11 @@ The authoritative Pydantic data models, schema-level invariants, reserved passth
 
 ## 4. Field-by-Field Semantics and Validation Rules
 
-### 4.1 Model, Pipeline & Modular Workflow Resolution, Dtype, Components, and Quantization
+### 4.1 Model, Pipeline Resolution, Dtype, Components, and Quantization
 
 1. **`base_model` (`BaseModelArgs`)**:
    - Identifies the complete Hugging Face Diffusers pipeline repository containing either `model_index.json` (`DiffusionPipeline`) or `modular_model_index.json` (`ModularPipeline`).
-2. **Automatic Modular Workflow Resolution & Unified `input_mode` Cache Identity**:
+2. **`input_mode` derivation and cache identity**:
    - Clients do not pass a `workflow` field. Both Relay (`DeriveTaskModelRequirements`) and the worker runtime MUST derive the canonical `input_mode` purely from the presence of `VideoTaskArgs` conditioning fields using the exact same deterministic precedence:
      - `animate` is set $\to$ `"animate"`
      - `video` is set $\to$ `"v2v"`
@@ -96,7 +96,7 @@ The authoritative Pydantic data models, schema-level invariants, reserved passth
      - `audio` is set (with `image`) $\to$ `"a2v"`
      - `image` is set $\to$ `"i2v"`
      - otherwise (text-only `prompt`) $\to$ `"t2v"`
-   - When the repository resolves to a `ModularPipeline` whose blocks define `_workflow_map` (such as `MiniMaxH3Blocks`, `LTX2AutoBlocks` / `LTX25AutoBlocks`, `HunyuanVideo15AutoBlocks`, or `WanImage2VideoAutoBlocks`), the runtime maps `input_mode` / active trigger inputs against `blocks._workflow_map` before calling `load_components()`. Passing the resolved `workflow` into `ModularPipeline.from_pretrained(..., workflow=resolved_workflow)` prunes unused checkpoint partitions (for example loading only `transformer/` for `t2va`/`fl2va` vs. `transformer_ref/` for `ref2va` on `MiniMax-H3`). If no workflow in `_workflow_map` matches the supplied conditioning combination, resolution MUST fail immediately with `TaskInvalid` before loading weights.
+   - Modular repository download, workflow selection, and component loading MUST follow [`../modular-pipeline.md`](../modular-pipeline.md).
    - Because Relay uses `RequestedModelCacheHash` to compute node `localityWeight` (`+0.3`), set `model_switched` for execution `Timeout` calculation, and aggregate `loaded_models` (`min_vram` and `in_memory_node_count`), **both Relay's `RequestedModelCacheConfig` / `RequestedModelCacheHash` and the worker-local `ModelCache` key MUST include `input_mode`**. Relay derives `input_mode` directly from `TaskArgs` without querying Hugging Face, ensuring 1-to-1 alignment between Relay's in-memory locality/switch decisions and actual GPU-resident pipeline/partition state on the node.
 3. **`dtype`**:
    - Resolved before weight loading to one concrete floating compute dtype (`float16`, `bfloat16`, or `float32`) using the same rule as `image_task`: when `"auto"`, inspect the active denoiser (`transformer`, `transformer_2`, or `transformer_ref`) `config.json` `torch_dtype`, falling back to `float32` if absent/`null`/`"auto"`.
@@ -160,8 +160,9 @@ Model-family-specific generation controls MUST NOT be hardcoded onto `VideoTaskC
    - Scheduler & text-encoder overrides (`sigmas`, `timesteps`, `eta`, `max_sequence_length`, `use_dynamic_cfg`); and
    - Future pipeline-specific scalar/list options added by upstream `diffusers`.
 2. **Routing to `DiffusionPipeline` vs. `ModularPipeline`**:
+   - Call-time routing for modular guiders and block inputs MUST follow [`../modular-pipeline.md`](../modular-pipeline.md).
    - On a `DiffusionPipeline`, compatible keys in `pipeline_args` are forwarded directly as keyword arguments to `pipeline.__call__(...)`.
-   - On a `ModularPipeline` (where guidance parameters such as `guidance_scale`, `guidance_scale_2`, `audio_guidance_scale`, `stg_scale`, and `modality_scale` live on `pipeline.guider` / `pipeline.guider_2` / `pipeline.audio_guider` configs rather than block inputs), the runtime inspects both the block `inputs` and the pipeline's registered guider config fields (`guider`, `guider_2`, `audio_guider`), cloning/updating the per-call guider state without mutating the cached pipeline instance across tasks, and forwards remaining block-input keys to `pipeline(...)`.
+   - On a `ModularPipeline`, guidance keys that belong to registered guider configs update a per-call guider clone; remaining accepted keys are forwarded as block inputs. The cached pipeline instance MUST NOT be mutated across tasks.
 3. **Reserved Keys & Validation**:
    - `pipeline_args` MUST contain only JSON-compatible primitives, lists, or dicts.
    - `pipeline_args` MUST NOT contain canonical `VideoTaskArgs` fields or internal runtime/nondeterministic hooks; any key in `RESERVED_PIPELINE_ARG_KEYS` (defined in [`../../sd_task/task_args/video_task/task_args.py`](../../sd_task/task_args/video_task/task_args.py)) MUST be rejected during `VideoTaskArgs` validation.

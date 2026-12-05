@@ -23,6 +23,7 @@ from sd_task.task_runner.video_task import (
     apply_execution_model_files,
     run_video_task,
 )
+from sd_task.task_runner.video_task import pipeline as video_pipeline
 from sd_task.task_runner.video_task.encode import encode_canonical_mp4
 from sd_task.task_runner.video_task.input_adapter import (
     build_video_call_args,
@@ -444,141 +445,78 @@ def test_run_video_task_end_to_end_with_stub_pipeline(tmp_path, monkeypatch):
         build_video_call_args(dummy_instance, bad_passthrough)
 
 
-def test_load_video_pipeline_modular_workflow_loads_pruned_components(
-    tmp_path, monkeypatch
-):
+_H3_COMPONENT_CLASSES = {
+    "text_encoder": ("transformers", "Qwen3VLForConditionalGeneration"),
+    "tokenizer": ("transformers", "Qwen2TokenizerFast"),
+    "processor": ("transformers", "Qwen3VLProcessor"),
+    "vae": ("diffusers", "AutoencoderKLMiniMaxH3"),
+    "audio_vae": ("diffusers", "AutoencoderKLMiniMaxH3Audio"),
+    "transformer": ("diffusers", "MiniMaxH3Transformer3DModel"),
+    "transformer_ref": ("diffusers", "MiniMaxH3Transformer3DModel"),
+    "scheduler": ("diffusers", "MiniMaxH3Scheduler"),
+    "audio_scheduler": ("diffusers", "MiniMaxH3Scheduler"),
+}
+
+
+def _write_h3_modular_index(repo_dir, component_repos: dict[str, str]) -> None:
     import json
 
-    from diffusers import MiniMaxH3ModularPipeline
-    from diffusers.modular_pipelines.modular_pipeline_utils import ComponentSpec
-
-    repo_dir = tmp_path / "minimax-h3"
-    repo_dir.mkdir()
-    repo_path = str(repo_dir)
     index = {
         "_class_name": "MiniMaxH3ModularPipeline",
         "_diffusers_version": "0.41.0",
         "_blocks_class_name": "MiniMaxH3Blocks",
-        "text_encoder": [
-            "transformers",
-            "Qwen3VLForConditionalGeneration",
-            {
-                "type_hint": ["transformers", "Qwen3VLForConditionalGeneration"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "text_encoder",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "tokenizer": [
-            "transformers",
-            "Qwen2TokenizerFast",
-            {
-                "type_hint": ["transformers", "Qwen2TokenizerFast"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "tokenizer",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "processor": [
-            "transformers",
-            "Qwen3VLProcessor",
-            {
-                "type_hint": ["transformers", "Qwen3VLProcessor"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "processor",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "vae": [
-            "diffusers",
-            "AutoencoderKLMiniMaxH3",
-            {
-                "type_hint": ["diffusers", "AutoencoderKLMiniMaxH3"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "vae",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "audio_vae": [
-            "diffusers",
-            "AutoencoderKLMiniMaxH3Audio",
-            {
-                "type_hint": ["diffusers", "AutoencoderKLMiniMaxH3Audio"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "audio_vae",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "transformer": [
-            "diffusers",
-            "MiniMaxH3Transformer3DModel",
-            {
-                "type_hint": ["diffusers", "MiniMaxH3Transformer3DModel"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "transformer",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "transformer_ref": [
-            "diffusers",
-            "MiniMaxH3Transformer3DModel",
-            {
-                "type_hint": ["diffusers", "MiniMaxH3Transformer3DModel"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "transformer_ref",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "scheduler": [
-            "diffusers",
-            "MiniMaxH3Scheduler",
-            {
-                "type_hint": ["diffusers", "MiniMaxH3Scheduler"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "scheduler",
-                "variant": None,
-                "revision": None,
-            },
-        ],
-        "audio_scheduler": [
-            "diffusers",
-            "MiniMaxH3Scheduler",
-            {
-                "type_hint": ["diffusers", "MiniMaxH3Scheduler"],
-                "pretrained_model_name_or_path": repo_path,
-                "subfolder": "audio_scheduler",
-                "variant": None,
-                "revision": None,
-            },
-        ],
     }
+    for name, (library, class_name) in _H3_COMPONENT_CLASSES.items():
+        index[name] = [
+            library,
+            class_name,
+            {
+                "type_hint": [library, class_name],
+                "pretrained_model_name_or_path": component_repos[name],
+                "subfolder": name,
+                "variant": None,
+                "revision": None,
+            },
+        ]
     (repo_dir / "modular_model_index.json").write_text(
         json.dumps(index), encoding="utf-8"
     )
 
-    loaded_names: list[str] = []
+
+def _load_h3_fl2va_pipeline(
+    tmp_path, monkeypatch, repo_path: str, revision: str | None = None
+):
+    from diffusers import MiniMaxH3ModularPipeline
+    from diffusers.modular_pipelines.modular_pipeline_utils import ComponentSpec
+
+    load_calls: dict[str, dict] = {}
 
     class _FakeComponent:
         def __init__(self, component_name: str):
             self.component_name = component_name
 
     def fake_load(self, **kwargs):
-        loaded_names.append(self.name)
+        load_calls[self.name] = kwargs
         return _FakeComponent(self.name)
 
     monkeypatch.setattr(ComponentSpec, "load", fake_load)
 
+    snapshot_dir = str(tmp_path / "snapshot")
+    snapshot_calls: list[tuple] = []
+
+    def fake_snapshot_dir(model_name, cache_dir, revision=None):
+        snapshot_calls.append((model_name, cache_dir, revision))
+        return snapshot_dir
+
+    monkeypatch.setattr(video_pipeline, "local_modular_snapshot_dir", fake_snapshot_dir)
+
+    base_model = {"name": repo_path}
+    if revision is not None:
+        base_model["revision"] = revision
     args = VideoTaskArgs.model_validate(
         {
             "version": "3.8.1",
-            "base_model": {"name": repo_path},
+            "base_model": base_model,
             "dtype": "bfloat16",
             "prompt": "A calm ocean wave",
             "image": _png_data_url(),
@@ -597,7 +535,6 @@ def test_load_video_pipeline_modular_workflow_loads_pruned_components(
         pipeline_class=MiniMaxH3ModularPipeline,
         workflow="fl2va",
     )
-
     pipeline = load_video_pipeline(
         spec,
         args,
@@ -605,9 +542,47 @@ def test_load_video_pipeline_modular_workflow_loads_pruned_components(
         torch_dtype=torch.bfloat16,
         local_files_only=True,
     )
+    return pipeline, load_calls, snapshot_dir, snapshot_calls
+
+
+def test_load_video_pipeline_modular_workflow_loads_pruned_components(
+    tmp_path, monkeypatch
+):
+    from diffusers import MiniMaxH3ModularPipeline
+
+    repo_dir = tmp_path / "minimax-h3"
+    repo_dir.mkdir()
+    repo_path = str(repo_dir)
+    _write_h3_modular_index(
+        repo_dir, {name: repo_path for name in _H3_COMPONENT_CLASSES}
+    )
+
+    pipeline, load_calls, _, _ = _load_h3_fl2va_pipeline(
+        tmp_path, monkeypatch, repo_path
+    )
 
     assert isinstance(pipeline, MiniMaxH3ModularPipeline)
-    assert "transformer" in loaded_names
-    assert "text_encoder" in loaded_names
-    assert "transformer_ref" not in loaded_names
+    assert "transformer" in load_calls
+    assert "text_encoder" in load_calls
+    assert "transformer_ref" not in load_calls
 
+
+def test_load_video_pipeline_modular_loads_base_repo_components_from_snapshot(
+    tmp_path, monkeypatch
+):
+    repo_dir = tmp_path / "minimax-h3"
+    repo_dir.mkdir()
+    repo_path = str(repo_dir)
+    revision = "a" * 40
+    external_repo = "other-org/text-encoder"
+    component_repos = {name: repo_path.swapcase() for name in _H3_COMPONENT_CLASSES}
+    component_repos["text_encoder"] = external_repo
+    _write_h3_modular_index(repo_dir, component_repos)
+
+    _, load_calls, snapshot_dir, snapshot_calls = _load_h3_fl2va_pipeline(
+        tmp_path, monkeypatch, repo_path, revision=revision
+    )
+
+    assert snapshot_calls == [(repo_path, str(tmp_path / "cache"), revision)]
+    assert load_calls["transformer"]["pretrained_model_name_or_path"] == snapshot_dir
+    assert "pretrained_model_name_or_path" not in load_calls["text_encoder"]

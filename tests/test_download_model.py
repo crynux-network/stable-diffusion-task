@@ -5,6 +5,7 @@ from sd_task.download_model import (
     _is_modular_pipeline_class,
     _modular_component_subfolders,
     check_and_download_hf_pipeline,
+    local_modular_snapshot_dir,
 )
 
 REPO = "MiniMaxAI/MiniMax-H3"
@@ -185,3 +186,19 @@ def test_classic_index_with_modular_class_uses_modular_download(monkeypatch):
 
     assert "transformer/*" in calls["snapshot"]["allow_patterns"]
     assert "revision" not in calls["snapshot"]
+
+
+def test_local_modular_snapshot_dir_resolves_pinned_revision(tmp_path):
+    commit = "b" * 40
+    snapshot = tmp_path / "models--org--repo" / "snapshots" / commit
+    snapshot.mkdir(parents=True)
+    (snapshot / "modular_model_index.json").write_text("{}", encoding="utf-8")
+
+    resolved = local_modular_snapshot_dir("org/repo", str(tmp_path), revision=commit)
+
+    assert resolved == str(snapshot)
+
+
+def test_local_modular_snapshot_dir_requires_cached_index(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        local_modular_snapshot_dir("org/repo", str(tmp_path), revision="c" * 40)

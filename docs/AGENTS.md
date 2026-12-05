@@ -3,6 +3,7 @@
 | Document | Description |
 |----------|-------------|
 | [model-compatibility.md](./model-compatibility.md) | Image execution from validated `ImageTaskArgs` to the ordered image result: pipeline resolution, dtype loading, and the shared image execution contract |
+| [modular-pipeline.md](./modular-pipeline.md) | Diffusers `ModularPipeline` download, workflow resolution, component loading, and call-time routing relative to `DiffusionPipeline` |
 | [quantization.md](./quantization.md) | Quantized image execution, task-time quantization, component overrides, platform restrictions, and the quantization contract shared with video tasks |
 | [video/task-args.md](./video/task-args.md) | `VideoTaskArgs` and video execution from validated arguments to the canonical encoded `.mp4` artifact |
 | [video/vss-validation.md](./video/vss-validation.md) | Video result score for VSS: canonical `.mp4` encoding, sampled-frame perceptual hashes, and the optional audio hash |
@@ -13,7 +14,7 @@ The Crynux AS OpenAI-compatible flow, canonical task ownership boundaries, publi
 
 Prompt rendering, chat templates, processor behavior, the model-input requirements for tools and tool history after task delivery, thinking template controls, AutoClass, remote `auto_map`, execution backends, tensor-parallel fallback, generation, and raw decoding MUST use `gpt-task/docs/model-compatibility/` in the standalone gpt-task repository as their authority.
 
-stable-diffusion-task documentation MUST retain the image and video execution owned by this package: image task arguments and pipeline execution, quantization, video task arguments, and the video result score computed by this package. It MUST NOT duplicate or redefine Crynux AS public API adaptation, Bridge transport, Relay scheduling, or gpt-task execution facts. Model names in these documents MUST NOT become a runtime model-ID allowlist.
+stable-diffusion-task documentation MUST retain the image and video execution owned by this package: image task arguments and pipeline execution, modular pipeline download and loading, quantization, video task arguments, and the video result score computed by this package. It MUST NOT duplicate or redefine Crynux AS public API adaptation, Bridge transport, Relay scheduling, or gpt-task execution facts. Model names in these documents MUST NOT become a runtime model-ID allowlist.
 
 ## Doc Update Requirements
 

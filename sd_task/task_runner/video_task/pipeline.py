@@ -12,6 +12,7 @@ from diffusers.pipelines.auto_pipeline import (
 )
 
 from sd_task import utils
+from sd_task.download_model import local_modular_snapshot_dir
 from sd_task.task_args.video_task import (
     VideoInputMode,
     VideoLoraArgs,
@@ -305,6 +306,33 @@ def _raise_if_components_missing(pipeline: Any) -> None:
         raise RuntimeError(f"Failed to load components: {', '.join(failed)}")
 
 
+def _base_repo_component_load_kwargs(
+    pipeline: Any, args: VideoTaskArgs, *, cache_dir: str
+) -> dict[str, dict[str, str]]:
+    """Load components stored in the base model repository from its local snapshot directory.
+
+    The modular index keeps the publisher's letter case in each component's
+    repository name, while the local cache is keyed by the task's lowercase name.
+    Loading from the snapshot directory also avoids Hub lookups for optional
+    files that are absent from the repository.
+    """
+    base_name = args.base_model.name
+    component_names = []
+    for name in pipeline.null_component_names:
+        repo = pipeline.get_component_spec(name).pretrained_model_name_or_path
+        if isinstance(repo, str) and repo.lower() == base_name.lower():
+            component_names.append(name)
+    if not component_names:
+        return {}
+
+    snapshot_dir = local_modular_snapshot_dir(
+        base_name, cache_dir, revision=args.base_model.revision
+    )
+    return {
+        "pretrained_model_name_or_path": {name: snapshot_dir for name in component_names}
+    }
+
+
 def _load_custom_components(
     args: VideoTaskArgs,
     *,
@@ -417,6 +445,9 @@ def load_video_pipeline(
             "cache_dir": cache_dir,
             "local_files_only": local_files_only,
             "dtype": torch_dtype,
+            **_base_repo_component_load_kwargs(
+                pipeline, args, cache_dir=cache_dir
+            ),
         }
         if quantization is not None and quantization["quant_method"] == "bitsandbytes":
             from transformers import BitsAndBytesConfig

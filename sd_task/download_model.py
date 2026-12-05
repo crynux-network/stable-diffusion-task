@@ -7,7 +7,12 @@ import diffusers
 import requests
 import validators
 from diffusers import DiffusionPipeline, ModularPipeline
-from huggingface_hub import hf_hub_download, model_info, snapshot_download
+from huggingface_hub import (
+    hf_hub_download,
+    model_info,
+    snapshot_download,
+    try_to_load_from_cache,
+)
 from huggingface_hub.errors import CacheNotFound
 from huggingface_hub.utils import EntryNotFoundError
 from tqdm import tqdm
@@ -376,6 +381,21 @@ def _pick_weight_name(
         )
     weight_name = targeted_files[0]
     return weight_name
+
+
+def local_modular_snapshot_dir(
+    model_name: str, hf_model_cache_dir: str, revision: str | None = None
+) -> str:
+    """Return the cached snapshot directory of a modular pipeline repository."""
+    for filename in MODULAR_INDEX_FILENAMES:
+        path = try_to_load_from_cache(
+            model_name, filename, cache_dir=hf_model_cache_dir, revision=revision
+        )
+        if isinstance(path, str):
+            return os.path.dirname(path)
+    raise FileNotFoundError(
+        f"The modular index of {model_name} is not in the local cache"
+    )
 
 
 def _local_snapshot_files(
