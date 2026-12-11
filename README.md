@@ -27,8 +27,7 @@ The runtime:
 The complete compatibility contract is in
 [`docs/model-compatibility.md`](docs/model-compatibility.md).
 
-Fine-tune LoRA, tagger, background removal, and ControlNet preprocessing remain
-separate task runners with their existing contracts.
+Fine-tune LoRA, tagger, and ControlNet preprocessing are separate task runners.
 
 ## Example
 

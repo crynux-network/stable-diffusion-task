@@ -7,7 +7,7 @@ name = "sd_task"
 authors = [{ name = "lukew", email = "lukew@crynux.ai" }]
 description = "A general framework to define and execute image generation tasks."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.14"
 classifiers = ["Programming Language :: Python :: 3"]
 version = "3.8.1"
 dependencies = [
@@ -19,7 +19,7 @@ dependencies = [
     "av>=14.0.0",
     "controlnet-aux>=0.0.7",
     "mediapipe>=0.10.35",
-    "diffusers==0.41.0",
+    "diffusers==0.43.0",
     "ftfy==6.3.1",
     "transformers==5.19.0",
     "peft==0.19.1",

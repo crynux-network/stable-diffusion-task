@@ -47,8 +47,8 @@ def test_encode_canonical_mp4_deterministic_silent_and_audio(tmp_path):
     num_frames, height, width = 17, 64, 96
     frames = np.zeros((num_frames, height, width, 3), dtype=np.uint8)
     for idx in range(num_frames):
-        yy = np.arange(height, dtype=np.uint8)[:, None]
-        xx = np.arange(width, dtype=np.uint8)[None, :]
+        yy = np.arange(height, dtype=np.int16)[:, None]
+        xx = np.arange(width, dtype=np.int16)[None, :]
         frames[idx, :, :, 0] = (xx * 2 + idx * 9) % 256
         frames[idx, :, :, 1] = (yy * 3 + idx * 5) % 256
         frames[idx, :, :, 2] = ((xx + yy) + idx * 11) % 256
