@@ -6,18 +6,25 @@ from typing import Any, Type
 
 import torch
 from diffusers import DiffusionPipeline, ModularPipeline
+from diffusers.loaders.single_file_utils import _is_single_file_path_or_url
 from diffusers.pipelines.auto_pipeline import (
     AUTO_IMAGE2VIDEO_PIPELINES_MAPPING,
     _get_task_class,
 )
 
-from sd_task import utils
 from sd_task.download_model import local_modular_snapshot_dir
 from sd_task.task_args.video_task import (
     VideoInputMode,
     VideoLoraArgs,
     VideoTaskArgs,
     derive_video_input_mode,
+)
+from sd_task.task_runner.device_placement import (
+    load_sharded_diffusion_pipeline,
+    move_pipeline_to_device,
+    supports_auto_device_map,
+    use_multi_gpu,
+    validate_cuda_placement,
 )
 from sd_task.task_runner.image_task.errors import TaskInvalid
 from sd_task.task_runner.image_task.quantization.diffusers_component import (
@@ -459,8 +466,27 @@ def load_video_pipeline(
             }
             load_comp_kwargs["quantization_config"] = quant_map
 
+        device_maps: dict[str, str] = {}
+        if use_multi_gpu():
+            single_file_devices = {}
+            for name in pipeline.null_component_names:
+                component_spec = pipeline.get_component_spec(name)
+                source = component_spec.pretrained_model_name_or_path
+                if not isinstance(source, str):
+                    continue
+                if _is_single_file_path_or_url(source):
+                    single_file_devices[name] = "cuda"
+                elif supports_auto_device_map(component_spec.type_hint):
+                    device_maps[name] = "auto"
+            if device_maps:
+                load_comp_kwargs["device_map"] = device_maps
+            if single_file_devices:
+                load_comp_kwargs["device"] = single_file_devices
+
         pipeline.load_components(**load_comp_kwargs)
         _raise_if_components_missing(pipeline)
+        for name in device_maps:
+            validate_cuda_placement(name, getattr(pipeline, name))
         return pipeline
 
     load_args: dict[str, Any] = {
@@ -473,6 +499,10 @@ def load_video_pipeline(
     if quantization is not None and quantization["quant_method"] == "bitsandbytes":
         load_args["quantization_config"] = quantization["pipeline_quantization_config"]
 
+    if use_multi_gpu():
+        return load_sharded_diffusion_pipeline(
+            spec.pipeline_class, args.base_model.name, load_args, custom_components
+        )
     return spec.pipeline_class.from_pretrained(
         args.base_model.name,
         **load_args,
@@ -485,8 +515,7 @@ def configure_vae_and_accelerator(pipeline: Any) -> Any:
     if vae is not None and hasattr(vae, "enable_tiling"):
         vae.enable_tiling()
 
-    device = torch.device(utils.get_accelerator())
-    return pipeline.to(device)
+    return move_pipeline_to_device(pipeline, "Video")
 
 
 def load_video_loras(

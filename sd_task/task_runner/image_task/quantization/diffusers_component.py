@@ -56,4 +56,16 @@ def load_diffusers_component(
     if subfolder is not None:
         load_args["subfolder"] = subfolder
 
-    return component_cls.from_pretrained(component_path, **load_args)
+    from sd_task.task_runner.device_placement import (
+        supports_auto_device_map,
+        use_multi_gpu,
+        validate_cuda_placement,
+    )
+
+    sharded = use_multi_gpu() and supports_auto_device_map(component_cls)
+    if sharded:
+        load_args["device_map"] = "auto"
+    component = component_cls.from_pretrained(component_path, **load_args)
+    if sharded:
+        validate_cuda_placement(component_name, component)
+    return component

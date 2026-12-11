@@ -80,6 +80,10 @@ def load_gguf_transformer(
         "quantization_config": GGUFQuantizationConfig(compute_dtype=torch_dtype),
         "dtype": torch_dtype,
     }
+    from sd_task.task_runner.device_placement import use_multi_gpu
+
+    if use_multi_gpu():
+        load_args["device"] = "cuda"
     transformer = transformer_cls.from_single_file(component_path, **load_args)
     return _materialize_unquantized_gguf_parameters(transformer, torch_dtype)
 

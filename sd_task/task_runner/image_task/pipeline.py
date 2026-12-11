@@ -13,6 +13,11 @@ from diffusers.pipelines.auto_pipeline import (
 from PIL import Image
 
 from sd_task.task_args.image_task import ImageTaskArgs
+from sd_task.task_runner.device_placement import (
+    load_sharded_diffusion_pipeline,
+    move_pipeline_to_device,
+    use_multi_gpu,
+)
 
 from .errors import TaskInvalid
 from .guidance import (
@@ -155,6 +160,10 @@ def load_pipeline(
             "pipeline_quantization_config"
         ]
 
+    if use_multi_gpu():
+        return load_sharded_diffusion_pipeline(
+            pipeline_class, args.base_model.name, load_args, custom_pipeline_kwargs
+        )
     return pipeline_class.from_pretrained(
         args.base_model.name,
         **load_args,
@@ -165,9 +174,7 @@ def load_pipeline(
 def move_pipeline_to_accelerator(
     pipeline: DiffusionPipeline,
 ) -> DiffusionPipeline:
-    from sd_task import utils
-
-    return pipeline.to(torch.device(utils.get_accelerator()))
+    return move_pipeline_to_device(pipeline, "Image")
 
 
 def load_lora(

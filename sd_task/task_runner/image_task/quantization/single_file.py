@@ -94,6 +94,9 @@ def load_single_file_component(
         cache_dir=cache_dir,
         local_files_only=local_files_only,
     )
+    from sd_task.task_runner.device_placement import use_multi_gpu
+
+    load_kwargs = {"device": "cuda"} if use_multi_gpu() else {}
     try:
         return component_cls.from_single_file(
             component_path,
@@ -101,6 +104,7 @@ def load_single_file_component(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
             dtype=torch_dtype,
+            **load_kwargs,
         )
     except SingleFileComponentError as exc:
         raise TaskInvalid(
