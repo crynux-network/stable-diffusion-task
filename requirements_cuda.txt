@@ -11,7 +11,7 @@ annotated-types==0.6.0
 Pillow==12.2.0
 av==17.1.0
 controlnet-aux==0.0.7
-diffusers==0.43.0
+diffusers @ https://github.com/crynux-network/diffusers/archive/700244f7cf25bbc3f8b541b4721f18e47d4b8b65.zip
 ftfy==6.3.1
 transformers==5.19.0
 mediapipe==0.10.35
