@@ -20,6 +20,7 @@ from sd_task.task_args.video_task import (
     derive_video_input_mode,
 )
 from sd_task.task_runner.device_placement import (
+    cleanup_loaded_modules,
     load_sharded_diffusion_pipeline,
     move_pipeline_to_device,
     supports_auto_device_map,
@@ -27,6 +28,10 @@ from sd_task.task_runner.device_placement import (
     validate_cuda_placement,
 )
 from sd_task.task_runner.image_task.errors import TaskInvalid
+from sd_task.task_runner.image_task.quantization.component_class import (
+    validate_diffusion_quantized_components,
+    validate_modular_quantized_components,
+)
 from sd_task.task_runner.image_task.quantization.diffusers_component import (
     DIFFUSERS_COMPONENT_FORMAT,
     load_diffusers_component,
@@ -310,7 +315,9 @@ def _raise_if_components_missing(pipeline: Any) -> None:
         if pipeline.get_component_spec(name).pretrained_model_name_or_path
     ]
     if failed:
-        raise RuntimeError(f"Failed to load components: {', '.join(failed)}")
+        load_errors = getattr(pipeline, "_component_load_errors", None) or {}
+        cause = next((load_errors[name] for name in failed if name in load_errors), None)
+        raise RuntimeError(f"Failed to load components: {', '.join(failed)}") from cause
 
 
 def _base_repo_component_load_kwargs(
@@ -405,6 +412,61 @@ def _load_custom_components(
     return loaded
 
 
+def _init_modular_pipeline_shell(
+    spec: ResolvedVideoPipelineSpec,
+    args: VideoTaskArgs,
+    *,
+    cache_dir: str,
+    local_files_only: bool,
+) -> Any:
+    init_kwargs: dict[str, Any] = {
+        "cache_dir": cache_dir,
+        "local_files_only": local_files_only,
+    }
+    if args.base_model.revision is not None:
+        init_kwargs["revision"] = args.base_model.revision
+    if spec.workflow is not None:
+        init_kwargs["workflow"] = spec.workflow
+    return ModularPipeline.from_pretrained(args.base_model.name, **init_kwargs)
+
+
+def validate_video_quantized_components(
+    spec: ResolvedVideoPipelineSpec,
+    args: VideoTaskArgs,
+    *,
+    cache_dir: str,
+    local_files_only: bool,
+    quantization: dict[str, Any] | None,
+) -> None:
+    if quantization is None or not quantization.get("components_to_quantize"):
+        return
+
+    custom_names = (args.components or {}).keys()
+    if spec.kind == "modular":
+        modular_shell = _init_modular_pipeline_shell(
+            spec,
+            args,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+        )
+        validate_modular_quantized_components(
+            modular_pipeline=modular_shell,
+            quantization=quantization,
+            custom_component_names=custom_names,
+        )
+        return
+
+    validate_diffusion_quantized_components(
+        pipeline_class=spec.pipeline_class,
+        model_name=args.base_model.name,
+        cache_dir=cache_dir,
+        local_files_only=local_files_only,
+        quantization=quantization,
+        custom_component_names=custom_names,
+        revision=args.base_model.revision,
+    )
+
+
 def load_video_pipeline(
     spec: ResolvedVideoPipelineSpec,
     args: VideoTaskArgs,
@@ -416,6 +478,30 @@ def load_video_pipeline(
     quantization: dict[str, Any] | None = None,
 ) -> Any:
     component_paths = component_paths or {}
+    if spec.kind == "modular":
+        pipeline = _init_modular_pipeline_shell(
+            spec,
+            args,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+        )
+        if quantization is not None and quantization["quant_method"] == "bitsandbytes":
+            validate_modular_quantized_components(
+                modular_pipeline=pipeline,
+                quantization=quantization,
+                custom_component_names=(args.components or {}).keys(),
+            )
+    elif quantization is not None and quantization["quant_method"] == "bitsandbytes":
+        validate_diffusion_quantized_components(
+            pipeline_class=spec.pipeline_class,
+            model_name=args.base_model.name,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+            quantization=quantization,
+            custom_component_names=(args.components or {}).keys(),
+            revision=args.base_model.revision,
+        )
+
     custom_components = _load_custom_components(
         args,
         cache_dir=cache_dir,
@@ -424,70 +510,78 @@ def load_video_pipeline(
         component_paths=component_paths,
     )
 
-    if quantization is not None and quantization["quant_method"] == "bitsandbytes":
-        for component_name in quantization["components_to_quantize"]:
-            if component_name in custom_components:
-                raise TaskInvalid(
-                    f"Component {component_name} cannot use both independent "
-                    "model files and task quantization"
-                )
-
     if spec.kind == "modular":
-        init_kwargs: dict[str, Any] = {
-            "cache_dir": cache_dir,
-            "local_files_only": local_files_only,
-        }
-        if args.base_model.revision is not None:
-            init_kwargs["revision"] = args.base_model.revision
-        if spec.workflow is not None:
-            init_kwargs["workflow"] = spec.workflow
+        try:
+            if custom_components:
+                pipeline.update_components(**custom_components)
 
-        pipeline = ModularPipeline.from_pretrained(
-            args.base_model.name, **init_kwargs
-        )
-        if custom_components:
-            pipeline.update_components(**custom_components)
-
-        load_comp_kwargs: dict[str, Any] = {
-            "cache_dir": cache_dir,
-            "local_files_only": local_files_only,
-            "dtype": torch_dtype,
-            **_base_repo_component_load_kwargs(
-                pipeline, args, cache_dir=cache_dir
-            ),
-        }
-        if quantization is not None and quantization["quant_method"] == "bitsandbytes":
-            from transformers import BitsAndBytesConfig
-
-            bnb_cfg = BitsAndBytesConfig(**quantization["effective_config"]["quant_kwargs"])
-            quant_map: dict[str, Any] = {
-                comp_name: bnb_cfg
-                for comp_name in quantization["components_to_quantize"]
+            load_comp_kwargs: dict[str, Any] = {
+                "cache_dir": cache_dir,
+                "local_files_only": local_files_only,
+                "dtype": torch_dtype,
+                **_base_repo_component_load_kwargs(
+                    pipeline, args, cache_dir=cache_dir
+                ),
             }
-            load_comp_kwargs["quantization_config"] = quant_map
+            if quantization is not None and quantization["quant_method"] == "bitsandbytes":
+                from transformers import BitsAndBytesConfig
 
-        device_maps: dict[str, str] = {}
-        if use_multi_gpu():
-            single_file_devices = {}
-            for name in pipeline.null_component_names:
-                component_spec = pipeline.get_component_spec(name)
-                source = component_spec.pretrained_model_name_or_path
-                if not isinstance(source, str):
-                    continue
-                if _is_single_file_path_or_url(source):
-                    single_file_devices[name] = "cuda"
-                elif supports_auto_device_map(component_spec.type_hint):
-                    device_maps[name] = "auto"
-            if device_maps:
-                load_comp_kwargs["device_map"] = device_maps
-            if single_file_devices:
-                load_comp_kwargs["device"] = single_file_devices
+                bnb_cfg = BitsAndBytesConfig(
+                    **quantization["effective_config"]["quant_kwargs"]
+                )
+                quant_map: dict[str, Any] = {
+                    comp_name: bnb_cfg
+                    for comp_name in quantization["components_to_quantize"]
+                }
+                load_comp_kwargs["quantization_config"] = quant_map
 
-        pipeline.load_components(**load_comp_kwargs)
-        _raise_if_components_missing(pipeline)
-        for name in device_maps:
-            validate_cuda_placement(name, getattr(pipeline, name))
-        return pipeline
+            device_maps: dict[str, str] = {}
+            ordered_names: list[str] | None = None
+            if use_multi_gpu():
+                from diffusers import AutoModel
+
+                single_file_devices = {}
+                auto_names: list[str] = []
+                other_names: list[str] = []
+                for name in pipeline.null_component_names:
+                    component_spec = pipeline.get_component_spec(name)
+                    source = component_spec.pretrained_model_name_or_path
+                    if not isinstance(source, str) or not source:
+                        other_names.append(name)
+                        continue
+                    if _is_single_file_path_or_url(source):
+                        single_file_devices[name] = "cuda"
+                        other_names.append(name)
+                    elif supports_auto_device_map(component_spec.type_hint):
+                        device_maps[name] = "auto"
+                        auto_names.append(name)
+                    elif component_spec.type_hint is None or (
+                        isinstance(component_spec.type_hint, type)
+                        and issubclass(component_spec.type_hint, (torch.nn.Module, AutoModel))
+                    ):
+                        device_maps[name] = "balanced"
+                        other_names.append(name)
+                    else:
+                        other_names.append(name)
+                ordered_names = auto_names + other_names
+                if device_maps:
+                    load_comp_kwargs["device_map"] = device_maps
+                if single_file_devices:
+                    load_comp_kwargs["device"] = single_file_devices
+
+            if ordered_names is not None:
+                pipeline.load_components(names=ordered_names, **load_comp_kwargs)
+            else:
+                pipeline.load_components(**load_comp_kwargs)
+            _raise_if_components_missing(pipeline)
+            for name in device_maps:
+                component = getattr(pipeline, name, None)
+                if isinstance(component, torch.nn.Module):
+                    validate_cuda_placement(name, component)
+            return pipeline
+        except Exception:
+            cleanup_loaded_modules(pipeline, custom_components)
+            raise
 
     load_args: dict[str, Any] = {
         "cache_dir": cache_dir,

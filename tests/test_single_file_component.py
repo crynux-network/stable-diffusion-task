@@ -519,3 +519,36 @@ def test_missing_components_become_task_execution_error(local_files_only):
             video_pipeline._raise_if_components_missing(pipeline)
     assert not isinstance(info.value, TaskInvalid)
     assert "transformer" in str(info.value.__cause__)
+
+
+def test_missing_components_chain_local_entry_not_found_to_model_not_downloaded():
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from sd_task.task_runner.image_task.errors import ModelNotDownloaded
+
+    pipeline = FakeModularPipeline(
+        {"transformer": FakeSpec("org/base")}, null_names=["transformer"]
+    )
+    cause = ValueError("Failed to load ValueError('missing')")
+    cause.__cause__ = LocalEntryNotFoundError("snapshot missing")
+    pipeline._component_load_errors = {"transformer": cause}
+
+    with pytest.raises(ModelNotDownloaded):
+        with wrap_model_load_error(local_files_only=True):
+            video_pipeline._raise_if_components_missing(pipeline)
+
+
+def test_missing_components_chain_runtime_error_to_task_execution_error():
+    pipeline = FakeModularPipeline(
+        {"transformer": FakeSpec("org/base")}, null_names=["transformer"]
+    )
+    oom = torch.OutOfMemoryError("CUDA out of memory")
+    cause = ValueError("Failed to load")
+    cause.__cause__ = oom
+    pipeline._component_load_errors = {"transformer": cause}
+
+    with pytest.raises(TaskExecutionError) as info:
+        with wrap_model_load_error(local_files_only=True):
+            video_pipeline._raise_if_components_missing(pipeline)
+    assert not isinstance(info.value, TaskInvalid)
+    assert info.value.__cause__.__cause__.__cause__ is oom

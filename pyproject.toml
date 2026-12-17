@@ -19,7 +19,7 @@ dependencies = [
     "av>=14.0.0",
     "controlnet-aux>=0.0.7",
     "mediapipe>=0.10.35",
-    "diffusers @ https://github.com/crynux-network/diffusers/archive/700244f7cf25bbc3f8b541b4721f18e47d4b8b65.zip",
+    "diffusers @ https://github.com/crynux-network/diffusers/archive/fe6b83b825211c966acf0559410fbce1a176d392.zip",
     "ftfy==6.3.1",
     "transformers==5.19.0",
     "peft==0.19.1",

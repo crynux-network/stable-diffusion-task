@@ -6,6 +6,7 @@ from typing import Any, Protocol
 import torch
 
 from sd_task.task_args.image_task import QuantizationConfig
+from sd_task.task_runner.image_task.errors import TaskInvalid
 
 from .errors import ImageQuantizationRuntimeUnsupported
 
@@ -39,7 +40,7 @@ def _torch_dtype(name: str) -> torch.dtype:
     }
     key = name.removeprefix("torch.")
     if key not in mapping:
-        raise ValueError(f"Unsupported dtype value: {name}")
+        raise TaskInvalid(f"Unsupported dtype value: {name}")
     return mapping[key]
 
 
@@ -58,7 +59,7 @@ def _normalize_quant_kwargs(
     accepted = _accepted_params(BitsAndBytesConfig)
     unknown = sorted(set(kwargs) - accepted)
     if unknown:
-        raise ValueError(
+        raise TaskInvalid(
             f"BitsAndBytesConfig does not accept fields: {', '.join(unknown)}"
         )
 
@@ -92,7 +93,7 @@ def resolve_pipeline_quantization_config(
     load_in_4bit = bool(kwargs.get("load_in_4bit"))
     load_in_8bit = bool(kwargs.get("load_in_8bit"))
     if load_in_4bit == load_in_8bit:
-        raise ValueError(
+        raise TaskInvalid(
             "bitsandbytes quant_kwargs must set exactly one of "
             "load_in_4bit or load_in_8bit"
         )

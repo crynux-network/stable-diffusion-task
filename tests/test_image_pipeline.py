@@ -388,3 +388,143 @@ def test_pipeline_class_partitions_cache_key():
 
     assert native_key == same_native_key
     assert native_key != image_to_image_key
+
+
+def test_image_quantization_rejects_invalid_or_non_module_before_cache_eviction(
+    tmp_path, monkeypatch
+):
+    import json
+    import sys
+
+    from diffusers import DiffusionPipeline
+
+    from sd_task.cache import MemoryModelCache
+    from sd_task.config import Config, DataDirConfig, ModelsDirConfig
+    from sd_task.task_runner.image_task import image_task as image_task_module
+    from sd_task.task_runner.image_task.errors import TaskExecutionError
+    from sd_task.task_runner.image_task.quantization.errors import (
+        ImageQuantizationRuntimeUnsupported,
+    )
+
+    monkeypatch.setitem(sys.modules, "bitsandbytes", SimpleNamespace())
+
+    repo_dir = tmp_path / "fake-image-repo"
+    repo_dir.mkdir()
+    (repo_dir / "model_index.json").write_text(
+        json.dumps(
+            {
+                "_class_name": "FakePipeline",
+                "transformer": ["pkg", "FakeModel"],
+                "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class FakeModel(torch.nn.Module):
+        pass
+
+    class FakePipeline(DiffusionPipeline):
+        def __init__(self, transformer, scheduler):
+            super().__init__()
+            self.register_modules(transformer=transformer, scheduler=scheduler)
+
+        def __call__(self, prompt, num_images_per_prompt=1):
+            raise NotImplementedError
+
+    monkeypatch.setattr(
+        image_task_module,
+        "resolve_pipeline_class",
+        lambda *args, **kwargs: FakePipeline,
+    )
+    monkeypatch.setattr(
+        image_task_module,
+        "resolve_image_dtype",
+        lambda *args, **kwargs: ("bfloat16", torch.bfloat16),
+    )
+    monkeypatch.setattr(
+        "sd_task.task_runner.image_task.quantization.component_class.resolve_component_class",
+        lambda lib, cls_name: FakeModel if cls_name == "FakeModel" else object,
+    )
+
+    cache = MemoryModelCache(max_size=1)
+    sentinel = object()
+    cache.load("warm-image-key", lambda: sentinel)
+    cfg = Config(
+        data_dir=DataDirConfig(
+            models=ModelsDirConfig(
+                huggingface=str(tmp_path / "cache"),
+                external=str(tmp_path / "ext"),
+            )
+        ),
+        local_files_only=True,
+    )
+
+    unknown_comp_args = make_args(
+        base_model={"name": str(repo_dir)},
+        quantization_config={
+            "quant_method": "bitsandbytes",
+            "components_to_quantize": ["nonexistent"],
+            "quant_kwargs": {"load_in_4bit": True},
+        },
+    )
+    with pytest.raises(TaskInvalid, match="does not belong to FakePipeline"):
+        image_task_module.run_image_task(
+            unknown_comp_args,
+            model_cache=cache,
+            config=cfg,
+        )
+    assert cache._cache == {"warm-image-key": sentinel}
+
+    non_module_args = make_args(
+        base_model={"name": str(repo_dir)},
+        quantization_config={
+            "quant_method": "bitsandbytes",
+            "components_to_quantize": ["scheduler"],
+            "quant_kwargs": {"load_in_4bit": True},
+        },
+    )
+    with pytest.raises(TaskInvalid, match="does not support weight quantization"):
+        image_task_module.run_image_task(
+            non_module_args,
+            model_cache=cache,
+            config=cfg,
+        )
+    assert cache._cache == {"warm-image-key": sentinel}
+
+    bad_bnb_kwargs_args = make_args(
+        base_model={"name": str(repo_dir)},
+        quantization_config={
+            "quant_method": "bitsandbytes",
+            "components_to_quantize": ["transformer"],
+            "quant_kwargs": {
+                "load_in_4bit": True,
+                "not_a_bnb_field": 123,
+            },
+        },
+    )
+    with pytest.raises(TaskInvalid, match="BitsAndBytesConfig does not accept"):
+        image_task_module.run_image_task(
+            bad_bnb_kwargs_args,
+            model_cache=cache,
+            config=cfg,
+        )
+    assert cache._cache == {"warm-image-key": sentinel}
+
+    monkeypatch.setitem(sys.modules, "bitsandbytes", None)
+    valid_args = make_args(
+        base_model={"name": str(repo_dir)},
+        quantization_config={
+            "quant_method": "bitsandbytes",
+            "components_to_quantize": ["transformer"],
+            "quant_kwargs": {"load_in_4bit": True},
+        },
+    )
+    with pytest.raises(TaskExecutionError) as exc_info:
+        image_task_module.run_image_task(
+            valid_args,
+            model_cache=cache,
+            config=cfg,
+        )
+    assert not isinstance(exc_info.value, TaskInvalid)
+    assert cache._cache == {"warm-image-key": sentinel}

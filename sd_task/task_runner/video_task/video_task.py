@@ -31,6 +31,7 @@ from .pipeline import (
     load_video_loras,
     load_video_pipeline,
     resolve_video_pipeline_spec,
+    validate_video_quantized_components,
 )
 from .result import VideoTaskResult, resolve_video_execution_dtype
 
@@ -162,9 +163,15 @@ def run_video_task(
             cache_dir=config.data_dir.models.huggingface,
             local_files_only=True,
         )
-
-    args = args.model_copy(update={"dtype": resolved_dtype_name})
-    quantization = resolve_image_quantization(args)
+        args = args.model_copy(update={"dtype": resolved_dtype_name})
+        quantization = resolve_image_quantization(args)
+        validate_video_quantized_components(
+            spec,
+            args,
+            cache_dir=config.data_dir.models.huggingface,
+            local_files_only=True,
+            quantization=quantization,
+        )
     model_key = generate_video_model_key(
         args,
         spec,

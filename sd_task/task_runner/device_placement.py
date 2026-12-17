@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import logging
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,30 @@ def validate_cuda_placement(name: str, component: torch.nn.Module) -> set[str]:
     return tensor_devices or mapped_devices
 
 
+def cleanup_loaded_modules(*items: Any) -> None:
+    from accelerate.hooks import remove_hook_from_module
+
+    for item in items:
+        if item is None:
+            continue
+        if isinstance(item, torch.nn.Module):
+            remove_hook_from_module(item, recurse=True)
+        elif hasattr(item, "unload_components") and hasattr(item, "components"):
+            loaded_names = [
+                name for name, comp in item.components.items() if comp is not None
+            ]
+            if loaded_names:
+                item.unload_components(loaded_names)
+        elif isinstance(item, dict):
+            for value in item.values():
+                if isinstance(value, torch.nn.Module):
+                    remove_hook_from_module(value, recurse=True)
+            item.clear()
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def load_sharded_diffusion_pipeline(
     pipeline_class: type[DiffusionPipeline],
     model_name: str,
@@ -77,40 +102,52 @@ def load_sharded_diffusion_pipeline(
     expected_modules, _ = pipeline_class._get_signature_keys(pipeline_class)
     components = dict(overrides)
     quantization = load_args.get("quantization_config")
-    for name, entry in config.items():
-        if name not in expected_modules or name in components:
-            continue
-        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-            continue
-        if entry[0] not in ("diffusers", "transformers") or entry[1] is None:
-            continue
-        component_class = component_class_from_pipeline_config(config, name)
-        if not supports_auto_device_map(component_class):
-            continue
+    try:
+        for name, entry in config.items():
+            if name not in expected_modules or name in components:
+                continue
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                continue
+            if entry[0] not in ("diffusers", "transformers") or entry[1] is None:
+                continue
+            component_class = component_class_from_pipeline_config(config, name)
+            if not supports_auto_device_map(component_class):
+                continue
 
-        component_args = {
-            "cache_dir": load_args["cache_dir"],
-            "local_files_only": load_args["local_files_only"],
-            "dtype": load_args["dtype"],
-            "device_map": "auto",
-        }
-        component_dir = source / name
-        if not component_dir.is_dir():
-            component_dir = source
-        variant = load_args.get("variant")
-        if variant is not None and any(component_dir.glob(f"*.{variant}*")):
-            component_args["variant"] = variant
-        if quantization is not None:
-            component_quantization = quantization._resolve_quant_config(
-                is_diffusers=issubclass(component_class, ModelMixin), module_name=name
+            component_args = {
+                "cache_dir": load_args["cache_dir"],
+                "local_files_only": load_args["local_files_only"],
+                "dtype": load_args["dtype"],
+                "device_map": "auto",
+            }
+            component_dir = source / name
+            if not component_dir.is_dir():
+                component_dir = source
+            variant = load_args.get("variant")
+            if variant is not None and any(component_dir.glob(f"*.{variant}*")):
+                component_args["variant"] = variant
+            if quantization is not None:
+                component_quantization = quantization._resolve_quant_config(
+                    is_diffusers=issubclass(component_class, ModelMixin),
+                    module_name=name,
+                )
+                if component_quantization is not None:
+                    component_args["quantization_config"] = component_quantization
+            component = component_class.from_pretrained(
+                str(component_dir), **component_args
             )
-            if component_quantization is not None:
-                component_args["quantization_config"] = component_quantization
-        component = component_class.from_pretrained(str(component_dir), **component_args)
-        validate_cuda_placement(name, component)
-        components[name] = component
+            validate_cuda_placement(name, component)
+            components[name] = component
 
-    return pipeline_class.from_pretrained(str(source), **load_args, **components)
+        final_load_args = dict(load_args)
+        if not getattr(pipeline_class, "_load_connected_pipes", False):
+            final_load_args["device_map"] = "balanced"
+        return pipeline_class.from_pretrained(
+            str(source), **final_load_args, **components
+        )
+    except Exception:
+        cleanup_loaded_modules(components)
+        raise
 
 
 def move_pipeline_to_device(pipeline: Any, task_kind: str) -> Any:

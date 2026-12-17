@@ -91,6 +91,7 @@ def load_pipeline(
         load_args["revision"] = args.base_model.revision
 
     custom_pipeline_kwargs: dict[str, Any] = {}
+    pipeline_config: dict[str, Any] | None = None
     if args.components:
         from .quantization.diffusers_component import (
             DIFFUSERS_COMPONENT_FORMAT,
@@ -150,12 +151,20 @@ def load_pipeline(
                 raise TaskInvalid(f"Unsupported component format: {format_name}")
 
     if quantization is not None and quantization["quant_method"] == "bitsandbytes":
-        for component_name in quantization["components_to_quantize"]:
-            if component_name in custom_pipeline_kwargs:
-                raise TaskInvalid(
-                    f"Component {component_name} cannot use both independent "
-                    "model files and task quantization"
-                )
+        from .quantization.component_class import (
+            validate_diffusion_quantized_components,
+        )
+
+        validate_diffusion_quantized_components(
+            pipeline_class=pipeline_class,
+            model_name=args.base_model.name,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+            quantization=quantization,
+            custom_component_names=custom_pipeline_kwargs.keys(),
+            revision=args.base_model.revision,
+            pipeline_config=pipeline_config,
+        )
         load_args["quantization_config"] = quantization[
             "pipeline_quantization_config"
         ]

@@ -32,6 +32,7 @@ class TaskVersionNotSupported(ValueError):
 
 class TaskInvalid(ValueError):
     def __init__(self, reason: str):
+        super().__init__(reason)
         self.reason = reason
 
     def __str__(self) -> str:

@@ -106,9 +106,22 @@ def run_image_task(
             cache_dir=config.data_dir.models.huggingface,
             local_files_only=True,
         )
+        args = args.model_copy(update={"dtype": resolved_dtype_name})
+        quantization = resolve_image_quantization(args)
+        if quantization is not None:
+            from .quantization.component_class import (
+                validate_diffusion_quantized_components,
+            )
 
-    args = args.model_copy(update={"dtype": resolved_dtype_name})
-    quantization = resolve_image_quantization(args)
+            validate_diffusion_quantized_components(
+                pipeline_class=pipeline_class,
+                model_name=args.base_model.name,
+                cache_dir=config.data_dir.models.huggingface,
+                local_files_only=True,
+                quantization=quantization,
+                custom_component_names=(args.components or {}).keys(),
+                revision=args.base_model.revision,
+            )
 
     model_key = generate_model_key(
         args,

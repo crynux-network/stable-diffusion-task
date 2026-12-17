@@ -586,3 +586,203 @@ def test_load_video_pipeline_modular_loads_base_repo_components_from_snapshot(
     assert snapshot_calls == [(repo_path, str(tmp_path / "cache"), revision)]
     assert load_calls["transformer"]["pretrained_model_name_or_path"] == snapshot_dir
     assert "pretrained_model_name_or_path" not in load_calls["text_encoder"]
+
+
+def test_load_video_pipeline_modular_multi_gpu_auto_before_balanced(
+    tmp_path, monkeypatch
+):
+    from diffusers import MiniMaxH3ModularPipeline
+
+    repo_dir = tmp_path / "minimax-h3"
+    repo_dir.mkdir()
+    repo_path = str(repo_dir)
+    _write_h3_modular_index(
+        repo_dir, {name: repo_path for name in _H3_COMPONENT_CLASSES}
+    )
+
+    monkeypatch.setattr(video_pipeline, "use_multi_gpu", lambda: True)
+    monkeypatch.setattr(
+        video_pipeline,
+        "local_modular_snapshot_dir",
+        lambda model_name, cache_dir, revision=None: repo_path,
+    )
+
+    captured_load: dict = {}
+
+    def fake_load_components(self, names=None, **kwargs):
+        captured_load["names"] = list(names) if names is not None else None
+        captured_load["kwargs"] = kwargs
+        for name in list(self.null_component_names):
+            mod = torch.nn.Module()
+            mod.hf_device_map = {"": 0}
+            setattr(self, name, mod)
+
+    monkeypatch.setattr(MiniMaxH3ModularPipeline, "load_components", fake_load_components)
+
+    args = VideoTaskArgs.model_validate(
+        {
+            "version": "3.8.1",
+            "base_model": {"name": repo_path},
+            "dtype": "bfloat16",
+            "prompt": "A calm ocean wave",
+            "image": _png_data_url(),
+            "task_config": {
+                "width": 64,
+                "height": 64,
+                "num_frames": 22,
+                "fps": 24,
+                "steps": 4,
+                "seed": 1,
+            },
+        }
+    )
+    spec = ResolvedVideoPipelineSpec(
+        kind="modular",
+        pipeline_class=MiniMaxH3ModularPipeline,
+        workflow="fl2va",
+    )
+    load_video_pipeline(
+        spec,
+        args,
+        cache_dir=str(tmp_path / "cache"),
+        torch_dtype=torch.bfloat16,
+        local_files_only=True,
+    )
+
+    device_map = captured_load["kwargs"]["device_map"]
+    names = captured_load["names"]
+    assert device_map["transformer"] == "auto"
+    assert device_map["text_encoder"] == "auto"
+    assert device_map["vae"] == "auto"
+    assert device_map["audio_vae"] == "balanced"
+    assert "tokenizer" not in device_map
+    assert "processor" not in device_map
+    assert "scheduler" not in device_map
+    assert "audio_scheduler" not in device_map
+    auto_indices = [names.index(n) for n, m in device_map.items() if m == "auto"]
+    balanced_indices = [names.index(n) for n, m in device_map.items() if m == "balanced"]
+    assert max(auto_indices) < min(balanced_indices)
+
+
+def test_video_quantization_rejects_wrong_workflow_or_non_module_before_cache_eviction(
+    tmp_path, monkeypatch
+):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from sd_task.cache import MemoryModelCache
+    from sd_task.config import Config, DataDirConfig, ModelsDirConfig
+    from sd_task.task_runner.image_task.errors import TaskExecutionError, TaskInvalid
+    from sd_task.task_runner.image_task.quantization.errors import (
+        ImageQuantizationRuntimeUnsupported,
+    )
+    from sd_task.task_runner.video_task.video_task import run_video_task
+
+    monkeypatch.setitem(sys.modules, "bitsandbytes", SimpleNamespace())
+
+    repo_dir = tmp_path / "minimax-h3"
+    repo_dir.mkdir()
+    repo_path = str(repo_dir)
+    _write_h3_modular_index(
+        repo_dir, {name: repo_path for name in _H3_COMPONENT_CLASSES}
+    )
+
+    cache = MemoryModelCache(max_size=1)
+    sentinel_model = object()
+    cache.load("warm-key", lambda: sentinel_model)
+    assert cache._cache == {"warm-key": sentinel_model}
+
+    cfg = Config(
+        data_dir=DataDirConfig(
+            models=ModelsDirConfig(
+                huggingface=str(tmp_path / "cache"),
+                external=str(tmp_path / "ext"),
+            )
+        ),
+        local_files_only=True,
+    )
+
+    ref_args_wrong_workflow = VideoTaskArgs.model_validate(
+        {
+            "version": "3.8.1",
+            "base_model": {"name": repo_path},
+            "dtype": "bfloat16",
+            "prompt": "A calm ocean wave",
+            "references": [{"type": "image", "data": _png_data_url()}],
+            "quantization_config": {
+                "quant_method": "bitsandbytes",
+                "components_to_quantize": ["transformer"],
+                "quant_kwargs": {"load_in_4bit": True},
+            },
+            "task_config": {
+                "width": 64,
+                "height": 64,
+                "num_frames": 22,
+                "fps": 24,
+                "steps": 4,
+                "seed": 1,
+            },
+        }
+    )
+    with pytest.raises(TaskInvalid, match="not part of the active pipeline workflow"):
+        run_video_task(
+            ref_args_wrong_workflow,
+            output_dir=str(tmp_path / "out"),
+            model_cache=cache,
+            config=cfg,
+        )
+    assert cache._cache == {"warm-key": sentinel_model}
+
+    ref_args_non_module = ref_args_wrong_workflow.model_copy(
+        update={
+            "quantization_config": ref_args_wrong_workflow.quantization_config.model_copy(
+                update={"components_to_quantize": ["tokenizer"]}
+            )
+        }
+    )
+    with pytest.raises(TaskInvalid, match="does not support weight quantization"):
+        run_video_task(
+            ref_args_non_module,
+            output_dir=str(tmp_path / "out"),
+            model_cache=cache,
+            config=cfg,
+        )
+    assert cache._cache == {"warm-key": sentinel_model}
+
+    ref_args_bad_backend = ref_args_wrong_workflow.model_copy(
+        update={
+            "quantization_config": ref_args_wrong_workflow.quantization_config.model_copy(
+                update={
+                    "quant_method": "fp8",
+                    "components_to_quantize": ["transformer_ref"],
+                }
+            )
+        }
+    )
+    with pytest.raises(TaskInvalid, match="Unsupported image quantization backend"):
+        run_video_task(
+            ref_args_bad_backend,
+            output_dir=str(tmp_path / "out"),
+            model_cache=cache,
+            config=cfg,
+        )
+    assert cache._cache == {"warm-key": sentinel_model}
+
+    monkeypatch.setitem(sys.modules, "bitsandbytes", None)
+    valid_ref_args = ref_args_wrong_workflow.model_copy(
+        update={
+            "quantization_config": ref_args_wrong_workflow.quantization_config.model_copy(
+                update={"components_to_quantize": ["transformer_ref"]}
+            )
+        }
+    )
+    with pytest.raises(TaskExecutionError) as exc_info:
+        run_video_task(
+            valid_ref_args,
+            output_dir=str(tmp_path / "out"),
+            model_cache=cache,
+            config=cfg,
+        )
+    assert not isinstance(exc_info.value, TaskInvalid)
+    assert cache._cache == {"warm-key": sentinel_model}
